@@ -1,0 +1,11 @@
+# Book Studio - local data and secrets
+data/
+config.json
+*.pyc
+__pycache__/
+.DS_Store
+*.log
+.env
+*.egg-info/
+dist/
+build/

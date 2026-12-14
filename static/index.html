@@ -1,0 +1,315 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Book Studio</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#14161b;--panel:#1d2027;--line:#2d313b;--fg:#e6e6e6;--mut:#8b93a1;--acc:#7aa2f7;--ok:#9ece6a;--bad:#f7768e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+header{display:flex;gap:12px;align-items:center;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0;cursor:pointer}header .sp{flex:1}
+#st{font-size:12px;color:var(--mut)}
+main{max-width:1200px;margin:0 auto;padding:18px}
+button{background:var(--acc);color:#111;border:0;padding:7px 13px;border-radius:6px;cursor:pointer;font-weight:600}
+button.sec{background:var(--line);color:var(--fg)}button.bad{background:var(--bad)}button:disabled{opacity:.5;cursor:wait}
+input,textarea,select{width:100%;background:#0f1115;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit}
+textarea{resize:vertical}label{display:block;font-size:12px;color:var(--mut);margin:10px 0 3px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
+.card.pick{cursor:pointer}.card.pick:hover{border-color:var(--acc)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}.row>*{flex:1;min-width:140px}.row>button,.row>a{flex:0}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.tabs div{padding:8px 14px;cursor:pointer;color:var(--mut)}.tabs div.on{color:var(--fg);border-bottom:2px solid var(--acc)}
+.split{display:grid;grid-template-columns:260px 1fr;gap:14px}
+.chl div{padding:7px 10px;border-radius:6px;cursor:pointer;border:1px solid transparent}
+.chl div:hover{background:var(--panel)}.chl div.on{border-color:var(--acc);background:var(--panel)}
+.mut{color:var(--mut);font-size:13px}.tag{font-size:11px;color:var(--ok)}
+#prose{min-height:420px;font:16px/1.7 Georgia,serif}
+.err{color:var(--bad)}.mini{padding:2px 8px!important;margin-left:6px}
+@media(max-width:800px){.split{grid-template-columns:1fr}}
+</style></head><body>
+<header><h1 onclick="home()">📖 Book Studio</h1><span class="sp"></span><span id="st"></span><button class="sec" onclick="settings()">Settings</button></header>
+<main id="app"></main>
+<script>
+const $=s=>document.querySelector(s), app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path,method='GET',body){
+  const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||r.statusText); return j;}
+async function stream(path,body,onText,ctl){
+  const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:ctl?.signal});
+  if(!r.ok) throw new Error((await r.json()).error);
+  const rd=r.body.getReader(),dec=new TextDecoder();let all='';
+  while(true){const {done,value}=await rd.read();if(done)break;all+=dec.decode(value,{stream:true});onText(all);}
+  return all;}
+async function busy(btn,fn){const t=btn.textContent;btn.disabled=true;btn.textContent='Working…';
+  try{return await fn()}catch(e){if(e.name!=='AbortError')alert('Error: '+e.message)}finally{btn.disabled=false;btn.textContent=t}}
+async function status(){
+  const s=await api('status');
+  let txt=``;
+  if(s.ollama_ok){txt+=`<span style="color:var(--ok)">●</span> ${esc(s.ollama_model)}`;}
+  else{txt+=`<span class="err">● Ollama unreachable</span>`;}
+  if(s.piper_ok){txt+=` · <span style="color:var(--ok)">🔊</span> Piper ready`;}
+  else{txt+=` · <span class="err">🔊 Piper unavailable</span>`;}
+  $('#st').innerHTML=txt;
+}
+
+// ---------- home ----------
+async function home(){
+  const ps=await api('projects');
+  app.innerHTML=`<div class="row"><h2 style="flex:1">Your books</h2><button onclick="wizard()">+ New book</button></div>`+
+   (ps.length?ps.map(p=>`<div class="card pick" onclick="openBook('${p.id}')"><b>${esc(p.title)}</b> <span class="mut">${esc(p.genre)}</span><br><span class="mut">${p.chapters} chapters · ${p.words.toLocaleString()} words</span></div>`).join(''):'<p class="mut">No books yet. Start one!</p>');
+}
+
+// ---------- new book wizard ----------
+let W;
+function wizard(){W={locked:{title:'',genre:'',tone:'',premise:'',world:'',characters:[]},opts:{}};wizRender();}
+function wizRender(){
+  const L=W.locked;
+  app.innerHTML=`<h2>Start a new book</h2><p class="mut">Fill in what you know and let AI propose the rest — or have AI invent complete concepts to pick from.</p>
+  <div class="card"><b>Option A:</b> Surprise me
+  <div class="row"><div><label>Genre (optional)</label><input id="w_genre" value="${esc(L.genre)}" placeholder="e.g. cozy fantasy, noir thriller"></div>
+  <div><label>Any ideas / themes (optional)</label><input id="w_hints" placeholder="e.g. a lighthouse keeper, found family"></div>
+  <button onclick="gen('concepts',this)">Generate 4 concepts</button></div><div id="o_concepts"></div></div>
+  <div class="card"><b>Option B:</b> Build it piece by piece (choose some, generate others, or type your own)
+  ${wizField('title','Title','input')}${wizField('premise','Plot / premise','textarea')}${wizField('world','World / setting','textarea')}${wizField('characters','Characters','chars')}
+  <div class="row" style="margin-top:14px"><div><label>Tone</label><input value="${esc(L.tone)}" onchange="W.locked.tone=this.value"></div>
+  <div><label>Genre</label><input value="${esc(L.genre)}" onchange="W.locked.genre=this.value"></div>
+  <button onclick="createBook(this)">Create book →</button></div></div>`;
+}
+function wizField(k,label,type){
+  const L=W.locked[k];
+  let ed=type==='input'?`<input value="${esc(L)}" onchange="W.locked.${k}=this.value">`:
+    type==='textarea'?`<textarea rows="4" onchange="W.locked.${k}=this.value">${esc(L)}</textarea>`:
+    `<div class="mut">${L.length?L.map(c=>`<div>• <b>${esc(c.name)}</b> (${esc(c.role)}): ${esc(c.description)}</div>`).join(''):'None yet'}</div>`;
+  return `<label>${label} <button class="sec mini" onclick="gen('${k}',this)">✨ Suggest options</button>${k==='characters'&&L.length?`<button class="sec mini" onclick="W.locked.characters=[];wizRender()">clear</button>`:''}</label>${ed}<div id="o_${k}"></div>`;
+}
+async function gen(kind,btn){
+  const g=$('#w_genre')?.value; if(g)W.locked.genre=g;
+  const locked={Title:W.locked.title,Genre:W.locked.genre,Tone:W.locked.tone,Premise:W.locked.premise,World:W.locked.world,
+    Characters:W.locked.characters.map(c=>c.name+': '+c.description).join('; ')};
+  const hints=$('#w_hints')?.value||'';
+  await busy(btn,async()=>{
+    const r=await api('ideas','POST',{kind,locked,hints,count:4}); const o=r.options||[]; W.opts[kind]=o;
+    const box=$('#o_'+kind);
+    if(kind==='concepts') box.innerHTML=o.map((c,i)=>`<div class="card pick" onclick="pickConcept(${i})"><b>${esc(c.title)}</b> <span class="mut">${esc(c.genre)} · ${esc(c.tone)}</span><p>${esc(c.premise)}</p><p class="mut"><i>${esc(c.world)}</i></p><div class="mut">${(c.characters||[]).map(x=>esc(x.name)+' ('+esc(x.role)+')').join(', ')}</div></div>`).join('');
+    else if(kind==='characters') box.innerHTML=`<div class="card pick" onclick="pickOpt('characters',-1)"><b>Use this cast</b>${o.map(c=>`<div>• <b>${esc(c.name)}</b> (${esc(c.role)}): ${esc(c.description)}</div>`).join('')}</div>`;
+    else box.innerHTML=o.map((t,i)=>`<div class="card pick" onclick="pickOpt('${kind}',${i})">${esc(t)}</div>`).join('');
+  });
+}
+function pickConcept(i){const c=W.opts.concepts[i];Object.assign(W.locked,{title:c.title,genre:c.genre||'',tone:c.tone||'',premise:c.premise,world:c.world,characters:c.characters||[]});wizRender();window.scrollTo(0,document.body.scrollHeight);}
+function pickOpt(k,i){if(k==='characters')W.locked.characters=W.locked.characters.concat(W.opts.characters);else W.locked[k]=W.opts[k][i];wizRender();}
+async function createBook(btn){
+  const L=W.locked; if(!L.title&&!L.premise)return alert('Pick or type at least a title or premise first.');
+  await busy(btn,async()=>{const b=await api('projects','POST',{title:L.title||'Untitled',genre:L.genre,tone:L.tone,premise:L.premise,world:L.world,characters:L.characters});openBook(b.id);});
+}
+
+// ---------- workspace ----------
+let B,tab='bible',cur=0,saveT,ctl;
+async function openBook(id){B=await api('projects/'+id);tab='bible';cur=0;ws();}
+function save(){clearTimeout(saveT);saveT=setTimeout(()=>api('projects/'+B.id,'PUT',B).then(()=>{const e=$('#saved');if(e)e.textContent='saved'}),600);const e=$('#saved');if(e)e.textContent='…';}
+function ws(){
+  app.innerHTML=`<div class="row"><h2 style="flex:1;margin:0">${esc(B.title)} <span id="saved" class="tag"></span></h2>
+  <div style="flex:0"><a href="/api/projects/${B.id}/export" download="${esc(B.title)}.md"><button class="sec">Export .md</button></a>
+  <a href="/api/projects/${B.id}/export-epub" download="${esc(B.title)}.epub"><button class="sec">Export .epub</button></a></div>
+  <button class="bad" onclick="delBook()">Delete</button></div>
+  <div class="tabs">${[['bible','Story Bible'],['lore','Worldbuilding'],['outline','Outline'],['write','Write'],['read','Read'],['meta','Blurb & Cover']].map(([k,l])=>`<div class="${tab===k?'on':''}" onclick="tab='${k}';ws()">${l}</div>`).join('')}</div><div id="tabc"></div>`;
+  ({bible:bibleTab,lore:loreTab,outline:outlineTab,write:writeTab,read:readTab,meta:metaTab})[tab]();
+}
+async function delBook(){if(confirm('Delete this book permanently?')){await api('projects/'+B.id,'DELETE');home();}}
+function bind(sel,key){const e=$(sel);e.oninput=()=>{B[key]=key==='target_words'?(+e.value||2000):e.value;save()}}
+function fld(id,label,rows){return `<label>${label}</label>${rows?`<textarea id="${id}" rows="${rows}"></textarea>`:`<input id="${id}">`}`}
+function bibleTab(){
+  const mini=(f,t)=>`<button class="sec mini" onclick="fill('${f}',this)">${t}</button>`;
+  $('#tabc').innerHTML=`<div class="row"><div>${fld('b_title','Title')}</div><div>${fld('b_genre','Genre')}</div><div>${fld('b_tone','Tone')}</div><div>${fld('b_aud','Audience')}</div></div>
+  <div class="row"><div>${fld('b_pov','Point of view')}</div><div>${fld('b_tense','Tense')}</div><div>${fld('b_tw','Target words / chapter')}</div></div>
+  ${fld('b_premise','Premise / plot '+mini('premise','✨ AI expand'),6)}
+  ${fld('b_world','World / setting '+mini('world','✨ AI expand'),6)}
+  ${fld('b_style','Style guide '+mini('style','✨ AI write'),3)}
+  ${fld('b_notes','Notes to the AI (rules, things to avoid, ideas)',3)}
+  <h3>Characters <button class="sec" onclick="addChar()">+ Add</button> <button onclick="aiChars(this)">✨ AI suggest more</button></h3><div id="chars"></div>`;
+  for(const [i,k] of [['b_title','title'],['b_genre','genre'],['b_tone','tone'],['b_aud','audience'],['b_pov','pov'],['b_tense','tense'],['b_tw','target_words'],['b_premise','premise'],['b_world','world'],['b_style','style'],['b_notes','notes']]){$('#'+i).value=B[k]??'';bind('#'+i,k);}
+  chars();
+}
+function chars(){
+  $('#chars').innerHTML=B.characters.map((c,i)=>`<div class="card"><div class="row"><div><input value="${esc(c.name)}" placeholder="Name" oninput="B.characters[${i}].name=this.value;save()"></div><div><input value="${esc(c.role)}" placeholder="Role" oninput="B.characters[${i}].role=this.value;save()"></div><button class="bad" onclick="B.characters.splice(${i},1);save();chars()">✕</button></div>
+  <textarea rows="2" style="margin-top:6px" oninput="B.characters[${i}].description=this.value;save()">${esc(c.description)}</textarea></div>`).join('');
+}
+function addChar(){B.characters.push({name:'',role:'',description:''});save();chars();}
+async function aiChars(b){await busy(b,async()=>{await api('projects/'+B.id,'PUT',B);const r=await api(`projects/${B.id}/characters`,'POST',{count:3});B.characters.push(...(r.options||[]));save();chars();});}
+async function fill(f,b){await busy(b,async()=>{await api('projects/'+B.id,'PUT',B);const r=await api(`projects/${B.id}/fill`,'POST',{field:f});B[f]=r.text;save();$('#b_'+f).value=r.text;});}
+
+function outlineTab(){
+  $('#tabc').innerHTML=`<div class="card"><div class="row"><div><label>Number of chapters</label><input id="o_n" type="number" value="${B.chapters.length||20}"></div>
+  <div><label>Guidance (optional)</label><input id="o_h" placeholder="e.g. twist at chapter 10, slow-burn romance"></div>
+  <button onclick="genOutline(this)">✨ ${B.chapters.length?'Regenerate':'Generate'} outline</button></div>
+  <p class="mut">${B.chapters.length?'Regenerating replaces titles/summaries; existing chapter text is kept by position.':''}</p></div>
+  <div id="ol"></div><button class="sec" onclick="B.chapters.push({title:'New chapter',summary:'',content:''});save();outlineList()">+ Add chapter</button>`;
+  outlineList();
+}
+function outlineList(){
+  $('#ol').innerHTML=B.chapters.map((c,i)=>`<div class="card"><div class="row"><b style="flex:0">${i+1}</b><div><input value="${esc(c.title)}" oninput="B.chapters[${i}].title=this.value;save()"></div>
+  <button class="sec" onclick="mv(${i},-1)">↑</button><button class="sec" onclick="mv(${i},1)">↓</button><button class="bad" onclick="if(confirm('Delete chapter?')){B.chapters.splice(${i},1);save();outlineList()}">✕</button></div>
+  <textarea rows="3" style="margin-top:6px" oninput="B.chapters[${i}].summary=this.value;save()">${esc(c.summary)}</textarea></div>`).join('');
+}
+function mv(i,d){const j=i+d;if(j<0||j>=B.chapters.length)return;[B.chapters[i],B.chapters[j]]=[B.chapters[j],B.chapters[i]];save();outlineList();}
+async function genOutline(b){await busy(b,async()=>{await api('projects/'+B.id,'PUT',B);
+  const r=await api(`projects/${B.id}/outline`,'POST',{chapters:+$('#o_n').value||20,hints:$('#o_h').value});
+  B.chapters=(r.chapters||[]).map((c,i)=>({...(B.chapters[i]||{content:''}),title:c.title,summary:c.summary}));save();outlineList();});}
+
+function writeTab(){
+  if(!B.chapters.length){$('#tabc').innerHTML='<p class="mut">Create an outline first (Outline tab).</p>';return;}
+  cur=Math.min(cur,B.chapters.length-1);
+  $('#tabc').innerHTML=`<div class="split"><div class="chl">${B.chapters.map((c,i)=>`<div class="${i===cur?'on':''}" onclick="cur=${i};writeTab()">${i+1}. ${esc(c.title)} ${c.content?`<span class="tag">${c.content.split(/\s+/).length}w</span>`:''}</div>`).join('')}</div><div id="ed"></div></div>`;
+  const c=B.chapters[cur];
+  $('#ed').innerHTML=`<h3 style="margin-top:0">Chapter ${cur+1}: ${esc(c.title)}</h3><div class="mut">${esc(c.summary)}</div>
+  <div class="row" style="margin:10px 0"><div><input id="w_h" placeholder="Guidance for all chapters (optional)"></div><div style="flex:0;min-width:90px"><input id="w_w" type="number" value="${B.target_words}" title="words"></div>
+  <button id="bw" onclick="writeCh(false)">✨ Write chapter</button><button class="sec" onclick="writeCh(true)">Continue</button><button onclick="writeAll(this)">✨ Write all</button><button class="bad" id="stp" style="display:none" onclick="ctl.abort()">Stop</button></div>
+  <textarea id="prose"></textarea>
+  <div class="row" style="margin-top:10px"><div><input id="as_i" placeholder="Ask AI to edit… e.g. 'make the dialogue snappier', 'add more tension'"></div><button onclick="assist(this)">Revise chapter</button></div>
+  <div class="row" style="margin-top:6px"><button class="sec" onclick="recap(this)">Update chapter recap (for continuity)</button><span class="mut" style="flex:1">${c.recap?'Recap: '+esc(c.recap):'No recap yet; the outline summary is used for continuity.'}</span></div>`;
+  $('#prose').value=c.content||'';$('#prose').oninput=e=>{c.content=e.target.value;save()};
+}
+async function writeCh(cont){
+  const c=B.chapters[cur],ta=$('#prose');ctl=new AbortController();$('#stp').style.display='';$('#bw').disabled=true;
+  await api('projects/'+B.id,'PUT',B);const base=cont&&c.content?c.content.trimEnd()+'\n\n':'';
+  try{await stream(`projects/${B.id}/chapters/${cur}/write`,{hints:$('#w_h').value,words:+$('#w_w').value,continue:cont},t=>{ta.value=base+t;ta.scrollTop=ta.scrollHeight;},ctl);}
+  catch(e){if(e.name!=='AbortError')alert(e.message)}
+  c.content=ta.value;save();$('#stp').style.display='none';$('#bw').disabled=false;
+}
+async function assist(b){const ta=$('#prose'),i=$('#as_i').value;if(!i)return;const c=B.chapters[cur],old=c.content;
+  await busy(b,async()=>{await api('projects/'+B.id,'PUT',B);await stream(`projects/${B.id}/chapters/${cur}/assist`,{instruction:i},t=>{ta.value=t});
+    if(!confirm('Keep the revised text? (Cancel restores the previous version)')){ta.value=old}c.content=ta.value;save();});}
+async function recap(b){await busy(b,async()=>{await api('projects/'+B.id,'PUT',B);const r=await api(`projects/${B.id}/chapters/${cur}/summarize`,'POST',{});B.chapters[cur].recap=r.text;save();writeTab();});}
+
+async function writeAll(b){
+  if(!B.chapters.length)return alert('No chapters to write.');
+  const unwritten=B.chapters.filter(c=>!c.content).length;
+  if(!unwritten)return alert('All chapters are already written!');
+  if(!confirm(`Write ${unwritten} unwritten chapters? This may take several minutes.`))return;
+  const hints=$('#w_h').value;
+  const words=+$('#w_w').value;
+  const prog=$('#tabc');
+  prog.innerHTML='<div class="card"><h3>Writing all chapters...</h3><pre id="all_progress" style="background:var(--line);padding:10px;border-radius:6px;font-size:12px;max-height:400px;overflow-y:auto;white-space:pre-wrap"></pre></div>';
+  try{
+    await stream(`projects/${B.id}/chapters/write-all`,{hints:hints,words:words},t=>{
+      $('#all_progress').textContent=t;$('#all_progress').parentElement.parentElement.scrollIntoView({behavior:'smooth',block:'nearest'});
+    });
+  }catch(e){if(e.name!=='AbortError')alert(e.message)}
+  B=await api('projects/'+B.id);save();writeTab();prog.innerHTML+='<p class="ok">✓ All chapters generated! Review them in the list.</p>';
+}
+
+let readCur=0;
+function readTab(){
+  if(!B.chapters.length){$('#tabc').innerHTML='<p class="mut">Write chapters first (Write tab).</p>';return;}
+  readCur=Math.min(readCur,B.chapters.length-1);
+  const c=B.chapters[readCur];
+  $('#tabc').innerHTML=`<div class="split"><div class="chl">${B.chapters.map((ch,i)=>`<div class="${i===readCur?'on':''}" onclick="readCur=${i};readTab()">${i+1}. ${esc(ch.title)}</div>`).join('')}</div><div id="reader"></div></div>`;
+  api('status').then(s=>{
+    let voiceHtml='';
+    if(s.piper_ok && s.piper_voices.length){
+      const cfg=JSON.parse(localStorage.getItem('tts_cfg')||'{}');
+      voiceHtml=`<select id="tts_voice" style="flex:0;min-width:200px"><option value="">Default</option>${s.piper_voices.map(v=>`<option value="${esc(v)}" ${cfg.voice===v?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
+    }
+    $('#reader').innerHTML=`<h2 style="margin-top:0">${esc(B.title)}</h2><p class="mut"><i>${esc(B.genre)}${B.tone?' · '+esc(B.tone):''}</i></p>
+    <h3>Chapter ${readCur+1}: ${esc(c.title)}</h3>
+    <div class="row" style="margin-bottom:16px"><button id="speak_btn" onclick="speakCurrent()">🔊 Read aloud</button><button class="sec" id="stop_btn" style="display:none" onclick="stopSpeak()">Stop</button>${voiceHtml}</div>
+    <div id="prose" style="white-space:pre-wrap;line-height:1.8">${esc(c.content||'[No content yet]')}</div>`;
+  });
+}
+
+let synth=null,utterance=null,audioEl=null;
+async function speakCurrent(){
+  const c=B.chapters[readCur];
+  if(!c.content)return alert('No text to read in this chapter.');
+  
+  const voice=$('#tts_voice')?.value||'';
+  $('#speak_btn').disabled=true;$('#speak_btn').textContent='Generating audio…';
+  
+  try{
+    const r=await api('tts','POST',{text:c.content,voice:voice});
+    if(!audioEl){audioEl=document.createElement('audio');audioEl.onended=()=>{$('#stop_btn').style.display='none';$('#speak_btn').style.display='';$('#speak_btn').disabled=false;$('#speak_btn').textContent='🔊 Read aloud';};}
+    audioEl.src=r.audio;
+    audioEl.play();
+    $('#speak_btn').style.display='none';$('#stop_btn').style.display='';$('#speak_btn').disabled=false;
+  }catch(e){
+    alert('Error: '+e.message);$('#speak_btn').disabled=false;$('#speak_btn').textContent='🔊 Read aloud';
+  }
+}
+function stopSpeak(){
+  if(audioEl){audioEl.pause();audioEl.currentTime=0;}
+  $('#stop_btn').style.display='none';$('#speak_btn').style.display='';
+}
+
+function loreTab(){
+  $('#tabc').innerHTML=`${fld('b_lore','Worldbuilding & Lore Notes',8)} <p class="mut">Track world rules, locations, factions, magic systems, timelines, and anything else to keep the world consistent.</p>`;
+  $('#b_lore').value=B.lore||'';$('#b_lore').oninput=e=>{B.lore=e.target.value;save()};
+}
+
+function metaTab(){
+  $('#tabc').innerHTML=`<div class="tabs" style="margin-bottom:16px"><div class="${meta_sub==='edit'?'on':''}" onclick="meta_sub='edit';metaTab()">Blurb & Cover</div><div class="${meta_sub==='bulk'?'on':''}" onclick="meta_sub='bulk';metaTab()">Bulk Revisions</div></div><div id="meta_content"></div>`;
+  if((meta_sub||'edit')==='edit') metaEdit(); else metaBulk();
+}
+
+let meta_sub='edit';
+
+function metaEdit(){
+  $('#meta_content').innerHTML=`<div class="row"><button onclick="genBlurb(this)">✨ Generate blurb</button><button onclick="genCover(this)">✨ Generate cover description</button><button onclick="checkBook(this)">📋 Check consistency</button></div>
+  ${fld('b_blurb','Back cover blurb',3)}
+  ${fld('b_cover','Cover visual description',3)}
+  <p class="mut"><b>Blurb:</b> This is what appears on the back of your book and in online listings.<br><b>Cover description:</b> Reference this when commissioning art or using an image generator.</p>`;
+  $('#b_blurb').value=B.blurb||'';$('#b_blurb').oninput=e=>{B.blurb=e.target.value;save()};
+  $('#b_cover').value=B.cover_notes||'';$('#b_cover').oninput=e=>{B.cover_notes=e.target.value;save()};
+}
+
+function metaBulk(){
+  $('#meta_content').innerHTML=`<div class="card"><h3>Apply edits across all chapters</h3>
+  <label>Instruction for all chapters</label><textarea id="b_inst" rows="3" placeholder="e.g., reduce rain mentions by 50%, add more dialogue, make scenes faster paced, emphasize character emotions"></textarea>
+  <p class="mut">The AI will revise each chapter according to your instruction while keeping the core plot and characters intact.</p>
+  <button onclick="reviseAll(this)">✨ Apply to all chapters</button><div id="rev_progress"></div></div>`;
+}
+
+async function reviseAll(b){
+  const inst=$('#b_inst').value;if(!inst.trim())return alert('Enter an instruction.');
+  if(!B.chapters.length)return alert('No chapters to revise.');
+  if(!confirm('This will revise all '+B.chapters.length+' chapters. Continue?'))return;
+  const prog=$('#rev_progress');
+  await stream(`projects/${B.id}/revise-all`,{instruction:inst},t=>{
+    prog.innerHTML='<pre style="background:var(--line);padding:10px;border-radius:6px;font-size:12px;max-height:200px;overflow-y:auto">'+esc(t)+'</pre>';
+    prog.scrollIntoView({behavior:'smooth',block:'nearest'});
+  });
+  B=await api('projects/'+B.id);save();writeTab();prog.innerHTML+='<p class="ok">✓ All chapters revised! Check the Write tab.</p>';
+}
+
+async function genBlurb(b){await busy(b,async()=>{await api('projects/'+B.id,'PUT',B);const r=await api(`projects/${B.id}/blurb`,'POST',{});B.blurb=r.text;save();$('#b_blurb').value=r.text;});}
+async function genCover(b){await busy(b,async()=>{await api('projects/'+B.id,'PUT',B);const r=await api(`projects/${B.id}/cover`,'POST',{});B.cover_notes=r.text;save();$('#b_cover').value=r.text;});}
+async function checkBook(b){
+  await busy(b,async()=>{const r=await api(`projects/${B.id}/check`);
+  let txt='<h3>Consistency Check</h3>';
+  if(r.issues.length===0)txt+='<p class="ok">✓ No issues found!</p>';
+  else{txt+='<div class="err"><b>Issues:</b><ul>';
+    r.issues.forEach(i=>{if(i.type==='unused_char')txt+=`<li>Character "<b>${esc(i.char)}</b>" doesn't appear in any chapter</li>`;
+      else if(i.type==='missing_title')txt+='<li>Missing title</li>';
+      else if(i.type==='missing_premise')txt+='<li>Missing premise/plot description</li>';
+      else if(i.type==='no_chapters')txt+='<li>No chapters written yet</li>';});
+    txt+='</ul></div>';}
+  if(r.char_appearances)txt+='<b>Character appearances:</b><ul>'+Object.entries(r.char_appearances).map(([c,chs])=>`<li><b>${esc(c)}</b> in chapters ${chs.join(', ')}</li>`).join('')+'</ul>';
+  $('#tabc').innerHTML=txt;});
+}
+async function settings(){
+  const c=await api('config'),s=await api('status');
+  app.innerHTML=`<h2>Settings</h2>
+  <div class="card"><h3>Ollama (Book Writing)</h3><label>Ollama URL</label><input id="c_u" value="${esc(c.ollama_url)}">
+  <label>Model ${s.ollama_ok?'':'<span class="err">(cannot reach Ollama)</span>'}</label><input id="c_m" list="ml" value="${esc(c.model)}"><datalist id="ml">${(s.ollama_models||[]).map(m=>`<option>${esc(m)}`).join('')}</datalist>
+  <div class="row"><div><label>Context window (num_ctx)</label><input id="c_c" type="number" value="${c.num_ctx}"></div><div><label>Temperature</label><input id="c_t" type="number" step="0.1" value="${c.temperature}"></div>
+  <div><label>Model "thinking"</label><select id="c_k"><option value="false">Off (faster)</option><option value="true">On</option></select></div></div></div>
+  
+  <div class="card"><h3>Piper TTS (Read Aloud)</h3><label>Piper URL</label><input id="c_p" value="${esc(c.piper_url||'http://192.168.1.121:5500')}">
+  <label>Default Voice ${s.piper_ok?'':'<span class="err">(cannot reach Piper)</span>'}</label><select id="c_pv"><option value="">None</option>${(s.piper_voices||[]).map(v=>`<option value="${esc(v)}" ${c.piper_voice===v?'selected':''}>${esc(v)}</option>`).join('')}</select>
+  <p class="mut">Piper provides natural-sounding voices for text-to-speech. <a href="https://github.com/rhasspy/piper" target="_blank">Learn more</a></p></div>
+  
+  <p><button onclick="saveCfg()">Save</button></p>`;$('#c_k').value=String(c.think);
+}
+async function saveCfg(){
+  await api('config','POST',{ollama_url:$('#c_u').value,model:$('#c_m').value,num_ctx:+$('#c_c').value,temperature:+$('#c_t').value,think:$('#c_k').value==='true',piper_url:$('#c_p').value,piper_voice:$('#c_pv').value});
+  await status();home();
+}
+status();home();
+</script></body></html>
